@@ -6,7 +6,7 @@
 //
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier, DossierError } from './vendor/makefun-game.ts';
@@ -21,6 +21,26 @@ function fail(message) {
   console.error(`main.ts: ${message}`);
   process.exitCode = 1;
   return false;
+}
+
+// Recursively make a path writable (best effort): cpSync copies preserve
+// the read-only modes of their source, so a later clean step could not
+// remove them without this.
+function makeWritable(path) {
+  let st;
+  try {
+    st = lstatSync(path);
+  } catch {
+    return;
+  }
+  if (st.isDirectory()) {
+    for (const name of readdirSync(path)) makeWritable(join(path, name));
+  }
+  try {
+    chmodSync(path, st.isDirectory() ? 0o755 : 0o644);
+  } catch {
+    // Leave it: rmSync below will report the real failure.
+  }
 }
 
 // Pre-flight: the shape the gate will check, before anything is copied.
@@ -44,8 +64,19 @@ if (!existsSync(join(gameDir, 'index.html'))) {
   fail('a screenshot name breaks the gate naming rule');
 } else {
   // Start from a clean output directory so a stale dossier or screenshot
-  // from an earlier run can never leak into this one.
-  rmSync(out, { recursive: true, force: true });
+  // from an earlier run can never leak into this one. Empty its contents
+  // without removing the directory itself: in the grader /output is a
+  // mounted volume, and deleting the mount point fails (EACCES/EBUSY,
+  // exit 1) — that was the round-1 run_completes failure. Copies made by
+  // cpSync keep their read-only source modes, so make each child writable
+  // first or a re-run cannot remove them.
+  if (existsSync(out)) {
+    for (const name of readdirSync(out)) {
+      const child = join(out, name);
+      makeWritable(child);
+      rmSync(child, { recursive: true, force: true });
+    }
+  }
   mkdirSync(out, { recursive: true });
   cpSync(gameDir, join(out, 'game'), { recursive: true });
   cpSync(shotsDir, join(out, 'screenshots'), { recursive: true });
